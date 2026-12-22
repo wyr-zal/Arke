@@ -1572,6 +1572,7 @@ impl Settings {
                 .flatten()
                 .map(SortBy::column),
             folders_own: self.group_folders_own,
+            by_day: false,
         }
     }
 
@@ -4463,7 +4464,8 @@ mod tests {
                 Grouping {
                     on,
                     by: None,
-                    folders_own: false
+                    folders_own: false,
+                    by_day: false
                 }
             );
         }
@@ -4505,7 +4507,8 @@ mod tests {
             Grouping {
                 on: true,
                 by: Some(SortColumn::Created),
-                folders_own: true
+                folders_own: true,
+                by_day: false
             }
         );
         // Saved again, byte for byte.
@@ -4540,7 +4543,8 @@ mod tests {
             Grouping {
                 on: true,
                 by: None,
-                folders_own: false
+                folders_own: false,
+                by_day: false
             }
         );
     }

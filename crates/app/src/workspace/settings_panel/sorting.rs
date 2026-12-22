@@ -656,6 +656,7 @@ mod group_tests {
             on: false,
             by: None,
             folders_own: false,
+            by_day: false,
         };
         assert_eq!(
             s.default_grouping(),

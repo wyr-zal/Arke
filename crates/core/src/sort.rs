@@ -225,14 +225,19 @@ pub struct DayBuckets {
     pub day: i64,
     /// Local offset from UTC, in seconds.
     pub offset: i64,
+    /// One section per local day (#1338) rather than Windows' relative buckets.
+    pub by_day: bool,
 }
 
 /// A date section, in time order (oldest first): unknown dates, then years, then the relative
-/// sections of this year up to today, then dates in the future. Weeks start on Monday.
+/// sections of this year up to today, then dates in the future. Weeks start on Monday. With
+/// [`DayBuckets::by_day`] every local day is a section of its own instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DateSection {
     /// No date.
     Unknown,
+    /// One local day, as a day number (days since 1970-01-01).
+    Day(i64),
     /// An earlier year.
     Year(i64),
     /// Earlier this year.
@@ -262,6 +267,13 @@ impl DayBuckets {
         };
         let day = (unix_secs(t) + self.offset).div_euclid(86_400);
         let now = self.day;
+        if self.by_day {
+            return if day > now {
+                DateSection::Future
+            } else {
+                DateSection::Day(day)
+            };
+        }
         let week_start = now - (now + 3).rem_euclid(7);
         let (y, m, _) = civil_from_days(day);
         let (ny, nm, _) = civil_from_days(now);
@@ -1302,6 +1314,7 @@ mod tests {
         let days = DayBuckets {
             day: days_from_civil(2026, 11, 10),
             offset: 8 * 3600,
+            by_day: false,
         };
         let day = |n: i64| {
             let secs = n * 86_400 - days.offset + 12 * 3600;
@@ -1318,15 +1331,67 @@ mod tests {
         assert_eq!(days.section(None), DateSection::Unknown);
     }
 
+    /// #1338: by day, every local day is a section of its own, newest first when descending,
+    /// with the items of a day in the sort's order.
+    #[test]
+    fn day_sections_split_one_day_at_a_time() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let days = DayBuckets {
+            day: days_from_civil(2026, 12, 22),
+            offset: 8 * 3600,
+            by_day: true,
+        };
+        let at = |secs: u64| Some(UNIX_EPOCH + Duration::from_secs(secs));
+        let noon = |n: i64, hour: u64| {
+            let secs = n * 86_400 - days.offset + i64::try_from(hour).unwrap() * 3600;
+            at(u64::try_from(secs).unwrap())
+        };
+        for n in days.day - 400..=days.day {
+            assert_eq!(days.section(noon(n, 12)), DateSection::Day(n), "day {n}");
+        }
+        assert_eq!(days.section(noon(days.day + 1, 12)), DateSection::Future);
+        assert_eq!(days.section(None), DateSection::Unknown);
+        let entry = |name: &str, day: i64, hour: u64| {
+            Entry::new(name, EntryKind::File, 1, noon(day, hour), 0)
+        };
+        let entries = vec![
+            entry("old-late", days.day - 2, 20),
+            entry("today-early", days.day, 9),
+            entry("yesterday", days.day - 1, 11),
+            entry("today-late", days.day, 18),
+            entry("unknown", days.day, 0),
+        ];
+        let mut entries = entries;
+        entries[4].modified = None;
+        let spec = SortSpec {
+            sections: Some(days),
+            ..SortSpec::by(SortColumn::Modified, false, false)
+        };
+        spec.sort(&mut entries);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_ref()).collect();
+        assert_eq!(
+            names,
+            [
+                "today-late",
+                "today-early",
+                "yesterday",
+                "old-late",
+                "unknown"
+            ]
+        );
+    }
+
     /// #286, #499: grouped by a date, folders go into their date's section. Within it they lead
     /// when oldest first and trail when newest first (before files), or lead either way (always
     /// first); mixed with files, the sections change nothing.
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one set of cases for the sections")]
     fn date_sections_take_the_folders_in() {
         use std::time::{Duration, UNIX_EPOCH};
         let days = DayBuckets {
             day: days_from_civil(2026, 11, 10),
             offset: 0,
+            by_day: false,
         };
         let at = |name: &str, kind, ago: u64| {
             let today = u64::try_from(days.day).unwrap() * 86_400 + 12 * 3600;
@@ -1442,6 +1507,7 @@ mod tests {
         let days = DayBuckets {
             day: days_from_civil(2026, 11, 10),
             offset: 0,
+            by_day: false,
         };
         let at = |name: &str, kind, size: u64, ago: u64| {
             let today = u64::try_from(days.day).unwrap() * 86_400 + 12 * 3600;
@@ -1570,7 +1636,11 @@ mod tests {
                 column: SortColumn::Name,
                 ascending,
                 folders_own,
-                days: DayBuckets { day: 0, offset: 0 },
+                days: DayBuckets {
+                    day: 0,
+                    offset: 0,
+                    by_day: false,
+                },
             }),
             ..SortSpec::by(SortColumn::Name, ascending, mixed).with_always_first(always_first)
         };
@@ -1678,7 +1748,11 @@ mod tests {
                     column: SortColumn::Name,
                     ascending: true,
                     folders_own,
-                    days: DayBuckets { day: 0, offset: 0 },
+                    days: DayBuckets {
+                        day: 0,
+                        offset: 0,
+                        by_day: false,
+                    },
                 }),
                 ..SortSpec::default()
             };

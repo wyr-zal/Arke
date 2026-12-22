@@ -75,12 +75,13 @@ pub(super) fn grouped_sort(
 pub(super) fn sectioned_sort(
     sort: SortSpec,
     grouping: groups::Grouping,
-    days: groups::Today,
+    mut days: groups::Today,
 ) -> SortSpec {
     let mut spec = sort;
     if grouping.folders_own {
         spec.mixed = false;
     }
+    days.by_day = grouping.by_day;
     if let Some(column) = grouping.by.filter(|c| *c != sort.column) {
         spec.group = Some(GroupKey {
             column,

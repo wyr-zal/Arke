@@ -206,6 +206,9 @@ struct StoredGroup {
     by: Option<SortBy>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     folders_own: bool,
+    /// One date group per day (#1338).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_day: bool,
 }
 
 impl StoredGroup {
@@ -214,6 +217,7 @@ impl StoredGroup {
             on: g.on,
             by: g.by.map(SortBy::from_column),
             folders_own: g.folders_own,
+            by_day: g.by_day,
         }
     }
 
@@ -222,6 +226,7 @@ impl StoredGroup {
             on: self.on,
             by: self.by.map(SortBy::column),
             folders_own: self.folders_own,
+            by_day: self.by_day,
         }
     }
 }
@@ -1013,6 +1018,7 @@ mod tests {
             on: true,
             by,
             folders_own: false,
+            by_day: false,
         }
     }
 
@@ -1092,6 +1098,7 @@ mod tests {
                 on: true,
                 by: Some(SortColumn::Modified),
                 folders_own: true,
+                by_day: true,
             }),
             folders: Some(FolderOrder::AlwaysFirst),
             columns: Some(columns),

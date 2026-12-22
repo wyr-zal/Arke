@@ -50,6 +50,8 @@ pub(crate) struct Grouping {
     /// Folders form a group of their own, by name or a date too, where they would otherwise go
     /// into the group of their letter or date (#995, #1814, #286).
     pub(crate) folders_own: bool,
+    /// Date groups are one per local day (#1338) rather than Windows' relative buckets.
+    pub(crate) by_day: bool,
 }
 
 impl Grouping {
@@ -104,7 +106,7 @@ impl ListOf {
 
 pub(crate) struct Groups {
     list: ListOf,
-    key: (SortColumn, bool, i64),
+    key: (SortColumn, bool, i64, bool),
     pub(crate) rows: Vec<Row>,
     /// Row index of each item; an item of a collapsed section maps to the section's header.
     row_of: Vec<u32>,
@@ -215,7 +217,7 @@ pub(crate) enum Slot {
 }
 
 /// What a grouped grid was laid out for: the sections, if the folder is grouped, and the columns.
-type GridKey = (Option<(SortColumn, bool, i64)>, usize);
+type GridKey = (Option<(SortColumn, bool, i64, bool)>, usize);
 
 /// Layout of the grouped grid, and of one with "Similar results" between its tiles.
 pub(crate) struct GridGroups {
@@ -378,6 +380,7 @@ pub(crate) fn day_buckets(shell: &dyn crate::shell::Shell) -> Today {
     Today {
         day: (utc + offset).div_euclid(86_400),
         offset,
+        by_day: false,
     }
 }
 
@@ -395,6 +398,21 @@ fn date_group(t: Option<SystemTime>, today: Today) -> String {
         D::LastMonth => "group.last_month",
         D::ThisYear => "group.this_year",
         D::Year(year) => return t!("group.year", year = year).into_owned(),
+        D::Day(day) => {
+            if day == today.day {
+                "group.today"
+            } else if day == today.day - 1 {
+                "group.yesterday"
+            } else {
+                let (year, month, date) = arke_core::time::civil_from_days(day);
+                let now_year = arke_core::time::civil_from_days(today.day).0;
+                let (month, date) = (month.to_string(), date.to_string());
+                if year == now_year {
+                    return t!("time.this_year", month = month, day = date).into_owned();
+                }
+                return t!("time.date", year = year, month = month, day = date).into_owned();
+            }
+        }
     };
     t!(key).into_owned()
 }
@@ -561,7 +579,7 @@ impl Explorer {
         };
         let view = self.view()?;
         let cols = self.measured.grid_cols.max(1);
-        let sections = basis.map(|(column, today, apart)| (column, apart, today.day));
+        let sections = basis.map(|(column, today, apart)| (column, apart, today.day, today.by_day));
         let key = (sections, cols);
         if let Some(cached) = self
             .sections
@@ -675,7 +693,7 @@ impl Explorer {
         }
         let view = self.view()?;
         let (column, today, folders_apart) = self.section_basis()?;
-        let key = (column, folders_apart, today.day);
+        let key = (column, folders_apart, today.day, today.by_day);
         if let Some(cached) = self
             .sections
             .cache
@@ -1181,6 +1199,7 @@ mod tests {
         let today = Today {
             day: 20_000,
             offset: 0,
+            by_day: false,
         };
         let mut entries = vec![Entry::new("docs", EntryKind::Dir, 0, None, 0)];
         for name in ["a1", "a2", "a3", "a4", "a5", "b1", "b2"] {
@@ -1196,7 +1215,7 @@ mod tests {
         );
         let grid = GridGroups::new(
             ListOf(std::sync::Weak::new()),
-            (Some((SortColumn::Name, true, 0)), 3),
+            (Some((SortColumn::Name, true, 0, false)), 3),
             &rows,
             3,
         );
@@ -1231,6 +1250,7 @@ mod tests {
         let today = Today {
             day: days_from_civil(2026, 11, 10),
             offset: 8 * 3600,
+            by_day: false,
         };
         let g = |ago| date_group(Some(at(today, ago)), today);
         assert_eq!(g(0), t!("group.today"));
@@ -1242,12 +1262,41 @@ mod tests {
         assert_eq!(g(400), t!("group.year", year = 2025));
     }
 
+    /// #1338: by day, each date is its own section: today and yesterday by name, the rest as
+    /// month and day this year, or the full date in earlier years.
+    #[test]
+    fn day_groups_are_labelled_today_yesterday_and_date() {
+        rust_i18n::set_locale("en");
+        let today = Today {
+            day: days_from_civil(2026, 12, 22),
+            offset: 8 * 3600,
+            by_day: true,
+        };
+        let g = |ago| date_group(Some(at(today, ago)), today);
+        assert_eq!(g(0), t!("group.today"));
+        assert_eq!(g(1), t!("group.yesterday"));
+        assert_eq!(g(2), t!("time.this_year", month = "12", day = "20"));
+        let (year, month, day) = arke_core::time::civil_from_days(today.day - 400);
+        assert_eq!(
+            g(400),
+            t!(
+                "time.date",
+                year = year,
+                month = month.to_string(),
+                day = day.to_string()
+            )
+        );
+        // Unknown dates still have their own section.
+        assert_eq!(date_group(None, today), t!("group.unknown"));
+    }
+
     #[test]
     fn runs_become_groups_with_counts() {
         rust_i18n::set_locale("en");
         let today = Today {
             day: 20_000,
             offset: 0,
+            by_day: false,
         };
         let entries = vec![
             Entry::new("docs", EntryKind::Dir, 0, None, 0),
@@ -1298,6 +1347,7 @@ mod tests {
         let today = Today {
             day: days_from_civil(2026, 11, 10),
             offset: 0,
+            by_day: false,
         };
         let spec = arke_core::SortSpec::by(SortColumn::Modified, false, true);
         let with_date = |name: &str, kind, ago| Entry::new(name, kind, 1, Some(at(today, ago)), 0);
@@ -1344,6 +1394,7 @@ mod tests {
         let today = Today {
             day: days_from_civil(2026, 11, 10),
             offset: 0,
+            by_day: false,
         };
         // Folders before, between and after the files in every column's order, and one file that
         // ties with them on size and extension.
@@ -1387,6 +1438,7 @@ mod tests {
                             on: true,
                             by,
                             folders_own,
+                            by_day: false,
                         };
                         let changes = shown(sort, grouping(false)) != shown(sort, grouping(true));
                         for folders_own in [false, true] {
@@ -1413,6 +1465,7 @@ mod tests {
         let today = Today {
             day: 20_000,
             offset: 0,
+            by_day: false,
         };
         let entries = vec![
             Entry::new("docs", EntryKind::Dir, 0, None, 0),
@@ -1444,6 +1497,7 @@ mod tests {
         let today = Today {
             day: 20_000,
             offset: 0,
+            by_day: false,
         };
         let mut entries = vec![Entry::new("docs", EntryKind::Dir, 0, None, 0)];
         for name in ["a1", "a2", "a3", "b1"] {
@@ -1453,7 +1507,7 @@ mod tests {
         let (rows, _) = build(&entries, |_| 0, SortColumn::Name, true, today, &collapsed);
         let grid = GridGroups::new(
             ListOf(std::sync::Weak::new()),
-            (Some((SortColumn::Name, true, 0)), 3),
+            (Some((SortColumn::Name, true, 0, false)), 3),
             &rows,
             3,
         );

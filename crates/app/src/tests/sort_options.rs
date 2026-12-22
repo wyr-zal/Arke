@@ -402,6 +402,7 @@ fn the_default_grouping_reaches_every_view(cx: &mut TestAppContext) {
         on: true,
         by: Some(SortColumn::Type),
         folders_own: false,
+        by_day: false,
     };
     let choice = |cx: &mut VisualTestContext| view.update(cx, |v, _| v.group_choice());
     assert_eq!(choice(cx), by_type, "Details");
@@ -580,6 +581,7 @@ fn a_folder_with_its_own_grouping_keeps_it(cx: &mut TestAppContext) {
             on: true,
             by: Some(SortColumn::Size),
             folders_own: false,
+            by_day: false,
         },
         "another folder follows the default"
     );
@@ -608,6 +610,7 @@ fn a_new_folder_takes_the_default_sort_and_grouping(cx: &mut TestAppContext) {
                 on: true,
                 by: None,
                 folders_own: false,
+                by_day: false,
             }
         )
     );

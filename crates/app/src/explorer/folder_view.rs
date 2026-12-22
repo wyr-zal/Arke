@@ -150,6 +150,20 @@ impl State {
         self.picked.group.unwrap_or(default)
     }
 
+    /// Downloads, when it didn't pick a grouping of its own, groups by day modified (#1338).
+    pub(super) fn downloads_grouping(&self, default: Grouping) -> Grouping {
+        if self.enabled && self.picked.group.is_none() {
+            Grouping {
+                on: true,
+                by: Some(SortColumn::Modified),
+                folders_own: false,
+                by_day: true,
+            }
+        } else {
+            self.picked.group.unwrap_or(default)
+        }
+    }
+
     /// Where folders go follows the setting: the folder shown never picked its own.
     pub(super) const fn folders_follow_setting(&self) -> bool {
         self.picked.folders.is_none()
@@ -431,8 +445,16 @@ impl Explorer {
         FolderViewStore::global(cx).update(cx, |s, cx| s.record(&path, view, cx));
     }
 
-    /// How the folder shown is grouped (#402, #478).
+    /// How the folder shown is grouped (#402, #478). Downloads without a grouping of its own,
+    /// sorted by Date modified, is grouped by day modified, newest day first (#1338).
     pub(crate) fn group_choice(&self) -> Grouping {
+        if self.sort.column == SortColumn::Modified
+            && self
+                .display_path()
+                .is_some_and(|path| self.is_downloads(path))
+        {
+            return self.folder_view.downloads_grouping(self.display.group);
+        }
         self.folder_view.grouping(self.display.group)
     }
 
@@ -594,6 +616,10 @@ impl Explorer {
         // Before the memory is loaded, its own arrival decides (a remembered view wins)
         if self.folder_view.loaded {
             self.apply_downloads_default(cx);
+            // Downloads' day grouping depends on the places too (a remembered view without a
+            // grouping of its own gets it as well): sort again if the list order changed.
+            self.ensure_sorted(cx);
+            cx.notify();
         }
     }
 

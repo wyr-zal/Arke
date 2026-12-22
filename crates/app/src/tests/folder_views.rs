@@ -611,6 +611,146 @@ fn a_remembered_downloads_view_wins(cx: &mut TestAppContext) {
     assert_eq!(sort_of(&view, cx), (SortColumn::Name, true));
 }
 
+fn section_names(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> Vec<String> {
+    use crate::explorer::groups::Row;
+    view.update(cx, |v, _| {
+        v.groups().map_or_default(|g| {
+            g.rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Header { label, .. } => Some(label.to_string()),
+                    Row::Item(_) => None,
+                })
+                .collect()
+        })
+    })
+}
+
+/// #1338: Downloads is grouped by day modified, the newest day first, the newest file first
+/// within each day, like File Explorer's date grouping; a grouping picked there wins.
+#[gpui::test]
+fn downloads_groups_by_day_modified_newest_day_first(cx: &mut TestAppContext) {
+    use arke_core::EntryKind;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let today = i64::try_from(now / 86_400).unwrap();
+    let at = |name: &str, ago: i64, hour: i64| {
+        let secs = u64::try_from((today - ago) * 86_400 + hour * 3600).unwrap();
+        Entry::new(
+            name,
+            EntryKind::File,
+            1,
+            Some(UNIX_EPOCH + Duration::from_secs(secs)),
+            0,
+        )
+    };
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\Users\me\Downloads",
+        vec![
+            at("two-days-ago.txt", 2, 10),
+            at("today-01.txt", 0, 1),
+            at("yesterday.txt", 1, 23),
+            at("today-12.txt", 0, 12),
+            at("today-02.txt", 0, 2),
+        ],
+    );
+    fs.insert_dir(r"C:\a", vec![file("a.txt", 1)]);
+    let (view, cx) = setup(cx, fs, downloads_shell(), r"C:\Users\me\Downloads");
+    wait_until(cx, &view, "load", loaded(r"C:\Users\me\Downloads"));
+    wait_until(cx, &view, "places", places_loaded);
+    wait_until(cx, &view, "day sections", |v| {
+        v.groups().is_some_and(|g| {
+            g.rows
+                .iter()
+                .filter(|r| matches!(r, crate::explorer::groups::Row::Header { .. }))
+                .count()
+                == 3
+        })
+    });
+    assert_eq!(sort_of(&view, cx), (SortColumn::Modified, false));
+    assert!(
+        view.update(cx, |v, _| v.group_choice().by_day),
+        "grouped by day"
+    );
+    let (year, month, day) = arke_core::time::civil_from_days(today - 2);
+    let (month, day) = (month.to_string(), day.to_string());
+    let (this_year, _, _) = arke_core::time::civil_from_days(today);
+    let old_label = if year == this_year {
+        t!("time.this_year", month = month, day = day).into_owned()
+    } else {
+        t!("time.date", year = year, month = month, day = day).into_owned()
+    };
+    assert_eq!(
+        section_names(&view, cx),
+        [
+            t!("group.today").into_owned(),
+            t!("group.yesterday").into_owned(),
+            old_label
+        ]
+    );
+    assert_eq!(
+        view.update(cx, |v, _| names(v)),
+        [
+            "today-12.txt",
+            "today-02.txt",
+            "today-01.txt",
+            "yesterday.txt",
+            "two-days-ago.txt"
+        ],
+        "newest day first, newest file first within a day"
+    );
+
+    // Picking a grouping for Downloads wins and is remembered.
+    right_click(&view, cx, None);
+    run_command(&view, cx, MenuCommand::GroupOff);
+    wait_until(cx, &view, "grouping off", |v| !v.group_choice().on);
+    let picked = remembered(cx, r"C:\Users\me\Downloads")
+        .and_then(|v| v.picked.group)
+        .expect("its own grouping");
+    assert!(!picked.on && picked.by_day);
+    go(&view, cx, r"C:\a");
+    go(&view, cx, r"C:\Users\me\Downloads");
+    assert!(!grouped(&view, cx), "the picked grouping wins");
+    let ungrouped = view.update(cx, |v, _| names(v));
+    assert_eq!(
+        ungrouped,
+        [
+            "today-12.txt",
+            "today-02.txt",
+            "today-01.txt",
+            "yesterday.txt",
+            "two-days-ago.txt"
+        ],
+        "ungrouped, by modified"
+    );
+}
+
+/// A remembered Downloads view with no grouping of its own still groups by day (#1338).
+#[gpui::test]
+fn a_remembered_downloads_view_keeps_day_grouping(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, downloads_fs(), downloads_shell(), r"C:\a");
+    wait_until(cx, &view, "load a", loaded(r"C:\a"));
+    wait_until(cx, &view, "places", places_loaded);
+    go(&view, cx, r"C:\Users\me\Downloads");
+    // Records the remembered view (same sort, nothing picked about grouping).
+    view.update(cx, |v, cx| {
+        v.set_sort(SortSpec::by(SortColumn::Modified, false, false), cx);
+    });
+    assert_eq!(
+        remembered(cx, r"C:\Users\me\Downloads").and_then(|v| v.picked.group),
+        None
+    );
+    go(&view, cx, r"C:\a");
+    go(&view, cx, r"C:\Users\me\Downloads");
+    wait_until(cx, &view, "still grouped by day", |v| {
+        v.group_choice().by_day && v.groups().is_some()
+    });
+}
+
 /// Starting in Downloads, before the places have arrived: the default is applied when they do.
 #[gpui::test]
 fn downloads_default_applies_when_the_places_arrive(cx: &mut TestAppContext) {
